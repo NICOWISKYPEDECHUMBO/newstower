@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Streets of PDF - Turbo Edition</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #050505;
+            color: white;
+            font-family: 'Press Start 2P', monospace;
+            overflow: hidden;
+            touch-action: none;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            user-select: none;
+        }
+
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 30px rgba(0,0,0,0.9);
+            border: 4px solid #222;
+            cursor: crosshair;
+        }
+
+        canvas {
+            display: block;
+            background: #000;
+            image-rendering: pixelated;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        .hud {
+            padding: 15px;
+            display: flex;
+            gap: 20px;
+            align-items: flex-start;
+            text-shadow: 2px 2px 0 #000;
+            background: linear-gradient(to bottom, rgba(0,0,0,0.8), transparent);
+            pointer-events: auto; /* Permite clicar nos botões do HUD */
+        }
+
+        .life-bar-container {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .life-bar {
+            width: 200px;
+            height: 15px;
+            background: #444;
+            border: 3px solid #fff;
+            transform: skewX(-20deg);
+            overflow: hidden;
+        }
+
+        .life-fill {
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(to bottom, #ffeb3b, #fbc02d);
+        }
+
+        .kill-counter {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 5px;
+            color: #ff0055;
+            font-size: 12px;
+        }
+
+        #kill-count {
+            font-size: 18px;
+            color: #fff;
+        }
+
+        .btn-reset {
+            background: #d50000;
+            border: 1px solid #ff5252;
+            color: white;
+            font-size: 8px;
+            padding: 4px;
+            cursor: pointer;
+            font-family: inherit;
+        }
+
+        #controls-panel {
+            pointer-events: auto;
+            position: absolute;
+            top: 15px;
+            right: 15px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            align-items: flex-end;
+        }
+
+        button, label {
+            background: #222;
+            border: 2px solid #555;
+            color: #ddd;
+            font-family: 'Press Start 2P', monospace;
+            font-size: 10px;
+            padding: 10px;
+            cursor: pointer;
+            text-transform: uppercase;
+            box-shadow: 4px 4px 0 #000;
+            transition: transform 0.1s;
+        }
+
+        button:active, label:active {
+            transform: translate(2px, 2px);
+            box-shadow: 2px 2px 0 #000;
+        }
+
+        input[type="file"] { display: none; }
+
+        /* Efeitos de tela */
+        .scanlines {
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: linear-gradient(to bottom, rgba(255,255,255,0), rgba(255,255,255,0) 50%, rgba(0,0,0,0.2) 50%, rgba(0,0,0,0.2));
+            background-size: 100% 4px;
+            pointer-events: none;
+            z-index: 11;
+            opacity: 0.7;
+        }
+
+        @media (max-width: 800px) {
+            #game-container { width: 100vw; height: 100vh; border: none; }
+            canvas { width: 100%; height: 100%; }
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <canvas id="gameCanvas" width="800" height="450"></canvas>
+        <div class="scanlines"></div>
+
+        <div id="ui-layer">
+            <div class="hud">
+                <div class="life-bar-container">
+                    <span style="color: #ffeb3b">HERO</span>
+                    <div class="life-bar"><div class="life-fill"></div></div>
+                </div>
+                
+                <div class="kill-counter">
+                    <span>KILLS</span>
+                    <span id="kill-count">0</span>
+                    <button class="btn-reset" onclick="resetKills()">RESET</button>
+                </div>
+
+                <div style="flex-grow: 1; text-align: right; color: #fff;">SCORE: <span id="score" style="color: #00e676">0</span></div>
+            </div>
+
+            <div id="controls-panel">
+                <label for="pdf-upload">📁 Add PDFs</label>
+                <input type="file" id="pdf-upload" multiple accept=".pdf">
+                
+                <button onclick="saveGame()">💾 Save JSON</button>
+                <label for="json-upload">📂 Load JSON</label>
+                <input type="file" id="json-upload" accept=".json">
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /*
+          Ponte de compatibilidade com o painel principal (iframe):
+          - parent.postMessage({type:'spawn', label:'NOME_PDF'})
+          - parent.postMessage({type:'reset'})
+        */
+
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // --- CONFIGURAÇÕES DO MUNDO ---
+        const WORLD_WIDTH = 2500; // Cenário bem maior
+        const GRAVITY = 0.8;
+        const GROUND_Y_MIN = 260; 
+        const GROUND_Y_MAX = 440;
+        
+        let killCount = 0;
+        let cameraX = 0;
+
+        // --- SPRITES (SVG Base) ---
+        // Player: Base para idle/walk
+        const playerSvg = encodeURIComponent(`
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 70" shape-rendering="crispEdges">
+            <!-- Sombra -->
+            <ellipse cx="20" cy="65" rx="15" ry="5" fill="rgba(0,0,0,0.3)"/>
+            <!-- Pernas -->
+            <rect x="10" y="40" width="8" height="25" fill="#1a237e"/>
+            <rect x="22" y="40" width="8" height="25" fill="#1a237e"/>
+            <!-- Tronco -->
+            <rect x="8" y="15" width="24" height="25" fill="#fff"/>
+            <rect x="10" y="15" width="20" height="10" fill="#e0e0e0"/> 
+            <!-- Braços -->
+            <rect x="2" y="15" width="8" height="20" fill="#ffccbc"/>
+            <rect x="30" y="15" width="8" height="20" fill="#ffccbc"/>
+            <!-- Cabeça -->
+            <rect x="12" y="2" width="16" height="14" fill="#ffccbc"/>
+            <rect x="12" y="0" width="16" height="4" fill="#d50000"/> <!-- Bandana -->
+            <rect x="32" y="2" width="6" height="4" fill="#d50000"/>
+            <!-- Luvas -->
+            <rect x="2" y="32" width="8" height="8" fill="#d50000"/>
+            <rect x="30" y="32" width="8" height="8" fill="#d50000"/>
+        </svg>`);
+
+        // Inimigo
+        const enemySvg = encodeURIComponent(`
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 70" shape-rendering="crispEdges">
+            <ellipse cx="20" cy="65" rx="15" ry="5" fill="rgba(0,0,0,0.3)"/>
+            <rect x="10" y="40" width="8" height="25" fill="#333"/>
+            <rect x="22" y="40" width="8" height="25" fill="#333"/>
+            <rect x="8" y="60" width="10" height="5" fill="#111"/>
+            <rect x="22" y="60" width="10" height="5" fill="#111"/>
+            <rect x="8" y="15" width="24" height="25" fill="#212121"/>
+            <rect x="16" y="15" width="8" height="25" fill="#ffccbc"/>
+            <rect x="2" y="15" width="8" height="20" fill="#ffccbc"/>
+            <rect x="30" y="15" width="8" height="20" fill="#ffccbc"/>
+            <rect x="12" y="2" width="16" height="14" fill="#ffccbc"/>
+            <rect x="14" y="5" width="12" height="3" fill="#333"/>
+            <rect x="18" y="-5" width="4" height="10" fill="#00e676"/>
+        </svg>`);
+
+        const playerImg = new Image(); playerImg.src = `data:image/svg+xml;utf8,${playerSvg}`;
+        const enemyImg = new Image(); enemyImg.src = `data:image/svg+xml;utf8,${enemySvg}`;
+
+        // --- CLASSES ---
+
+        class Entity {
+            constructor(x, z, name) {
+                this.x = x;
+                this.y = 0; 
+                this.z = z;
+                this.w = 40;
+                this.h = 80;
+                this.name = name;
+                this.state = 'IDLE'; 
+                this.facing = 1; 
+                this.hp = 100;
+                this.maxHp = 100;
+            }
+
+            getScreenY() {
+                return this.z + this.y;
+            }
+
+            containsPoint(worldX, worldY) {
+                // Aumentei um pouco a área de clique
+                const sx = this.x;
+                const sy = this.getScreenY() - (this.h/2);
+                return (worldX >= sx - 40 && worldX <= sx + 40 &&
+                        worldY >= sy - 70 && worldY <= sy + 20);
+            }
+        }
+
+        class Player extends Entity {
+            constructor() {
+                super(200, 350, "Player");
+                this.targetX = null;
+                this.targetZ = null;
+                this.targetEnemy = null;
+                this.speed = 6.0; // MUITO MAIS RÁPIDO
+                this.attackRange = 70;
+                this.attackCooldown = 0;
+                this.attackType = 'PUNCH';
+            }
+
+            update() {
+                if (this.attackCooldown > 0) this.attackCooldown--;
+
+                if (this.state === 'ATTACK') {
+                    if (this.attackCooldown === 0) this.state = 'IDLE';
+                    return;
+                }
+
+                // 1. Perseguir Inimigo
+                if (this.targetEnemy) {
+                    if (this.targetEnemy.state === 'DEAD') {
+                        this.targetEnemy = null;
+                        this.state = 'IDLE';
+                        return;
+                    }
+
+                    const dx = this.targetEnemy.x - this.x;
+                    const dz = this.targetEnemy.z - this.z;
+                    const dist = Math.sqrt(dx*dx + dz*dz);
+
+                    // Chegou perto? BATE!
+                    if (dist < this.attackRange && Math.abs(dz) < 20) {
+                        this.attack(this.targetEnemy);
+                    } else {
+                        this.moveTowards(this.targetEnemy.x, this.targetEnemy.z, dist);
+                    }
+                } 
+                // 2. Andar até Ponto
+                else if (this.targetX !== null && this.targetZ !== null) {
+                    const dx = this.targetX - this.x;
+                    const dz = this.targetZ - this.z;
+                    const dist = Math.sqrt(dx*dx + dz*dz);
+
+                    if (dist < 10) {
+                        this.targetX = null;
+                        this.targetZ = null;
+                        this.state = 'IDLE';
+                    } else {
+                        this.moveTowards(this.targetX, this.targetZ, dist);
+                    }
+                } else {
+                    this.state = 'IDLE';
+                }
+            }
+
+            moveTowards(tx, tz, dist) {
+                this.state = 'WALK';
+                const dx = tx - this.x;
+                const dz = tz - this.z;
+                
+                this.facing = dx > 0 ? 1 : -1;
+                
+                // Normaliza o vetor e aplica velocidade
+                this.x += (dx / dist) * this.speed;
+                this.z += (dz / dist) * (this.speed * 0.8);
+
+                // Limites do Mundo (Cenário maior)
+                if (this.x < 20) this.x = 20;
+                if (this.x > WORLD_WIDTH - 20) this.x = WORLD_WIDTH - 20;
+                if (this.z < GROUND_Y_MIN) this.z = GROUND_Y_MIN;
+                if (this.z > GROUND_Y_MAX) this.z = GROUND_Y_MAX;
+            }
+
+            attack(enemy) {
+                this.state = 'ATTACK';
+                this.attackCooldown = 15; // Ataque rápido
+                this.targetX = null;
+                this.targetZ = null;
+                this.attackType = Math.random() > 0.5 ? 'PUNCH' : 'KICK';
+
+                // Aplica dano no frame certo
+                setTimeout(() => {
+                    if (enemy.state !== 'DEAD') {
+                        enemy.takeDamage(25);
+                        game.addParticle(enemy.x, enemy.getScreenY() - 40, '#ff0000', 'hit');
+                        game.screenshake = 5;
+                    }
+                }, 100);
+            }
+
+            draw(ctx) {
+                const screenY = this.getScreenY();
+                
+                // Marcador de destino
+                if (this.targetX !== null && !this.targetEnemy) {
+                    ctx.strokeStyle = '#0f0';
+                    ctx.beginPath();
+                    ctx.arc(this.targetX, this.targetZ, 5 + (Date.now() % 500) / 20, 0, Math.PI*2);
+                    ctx.stroke();
+                }
+
+                ctx.save();
+                ctx.translate(this.x, screenY);
+                ctx.scale(this.facing, 1);
+
+                if (this.state === 'ATTACK') {
+                    // --- ANIMAÇÃO DE ATAQUE AVANÇADA (Desenho Manual) ---
+                    
+                    // 1. Cabeça e Tronco (Comum)
+                    ctx.translate(10, 0); // Avança corpo
+                    
+                    // Perna de apoio (Trás)
+                    ctx.fillStyle = '#1a237e'; // Azul calça
+                    ctx.fillRect(-10, -30, 10, 30); 
+
+                    // Tronco
+                    ctx.fillStyle = '#fff';
+                    ctx.fillRect(-10, -55, 20, 25);
+                    
+                    // Cabeça + Bandana
+                    ctx.fillStyle = '#ffccbc';
+                    ctx.fillRect(-6, -68, 14, 13);
+                    ctx.fillStyle = '#d50000';
+                    ctx.fillRect(-6, -70, 14, 4); // Bandana
+                    ctx.fillRect(-14, -68, 8, 4); // Fita voando pra tras
+
+                    if (this.attackType === 'PUNCH') {
+                        // Pernas (Base)
+                        ctx.fillStyle = '#1a237e';
+                        ctx.fillRect(5, -30, 10, 30); // Perna frente
+
+                        // Braço Esticado (SOCO)
+                        ctx.fillStyle = '#ffccbc';
+                        ctx.fillRect(10, -55, 25, 10); // Braço
+                        ctx.fillStyle = '#d50000'; // Luva
+                        ctx.fillRect(35, -57, 12, 14); // Punho grande
+
+                    } else {
+                        // CHUTE (Perna levantada)
+                        
+                        // Braços (Guarda)
+                        ctx.fillStyle = '#ffccbc';
+                        ctx.fillRect(0, -50, 15, 15);
+                        ctx.fillStyle = '#d50000';
+                        ctx.fillRect(10, -50, 10, 10);
+
+                        // Perna Chutando (Rotacionada e levantada)
+                        ctx.save();
+                        ctx.translate(5, -40); // Pivô no quadril
+                        ctx.rotate(-45 * Math.PI / 180); // Levanta 45 graus
+                        ctx.fillStyle = '#1a237e';
+                        ctx.fillRect(0, 0, 35, 12); // Coxa/Perna esticada
+                        
+                        // Pé/Sola (Achatado visualmente)
+                        ctx.fillStyle = '#111'; 
+                        ctx.fillRect(35, -2, 10, 16); 
+                        ctx.restore();
+                    }
+
+                } else if (this.state === 'WALK') {
+                    // Bobbing effect rápido
+                    const bob = Math.sin(Date.now() / 50) * 3;
+                    ctx.drawImage(playerImg, -20, -70 + bob, 40, 70);
+                } else {
+                    ctx.drawImage(playerImg, -20, -70, 40, 70);
+                }
+
+                ctx.restore();
+            }
+        }
+
+        class Enemy extends Entity {
+            constructor(x, z, name) {
+                super(x, z, name);
+                this.state = 'IDLE';
+                this.speed = 3.0; // Inimigos mais rápidos também
+            }
+
+            update() {
+                if (this.state === 'DEAD') return;
+
+                if (this.state === 'HURT') {
+                    // Knockback simples
+                    this.x -= this.facing * 2;
+                    // Timer controlado pelo Game loop ou simples contador
+                    if(Math.random() < 0.1) this.state = 'IDLE';
+                    return;
+                }
+
+                const player = game.player;
+                const dx = player.x - this.x;
+                const dz = player.z - this.z;
+                const dist = Math.sqrt(dx*dx + dz*dz);
+
+                this.facing = dx > 0 ? 1 : -1;
+
+                if (dist > 50) {
+                    // Seguir jogador
+                    if (Math.random() < 0.2) { // Menos "pausas" = movimento mais fluido
+                         this.x += (dx / dist) * this.speed;
+                         this.z += (dz / dist) * (this.speed * 0.7);
+                         this.state = 'WALK';
+                    }
+                } else {
+                    this.state = 'IDLE';
+                    if (Math.random() < 0.03) {
+                        this.state = 'ATTACK';
+                        setTimeout(() => { if(this.state==='ATTACK') this.state = 'IDLE'; }, 400);
+                    }
+                }
+
+                // Limites Z e X
+                if (this.z < GROUND_Y_MIN) this.z = GROUND_Y_MIN;
+                if (this.z > GROUND_Y_MAX) this.z = GROUND_Y_MAX;
+                if (this.x < 0) this.x = 0;
+                if (this.x > WORLD_WIDTH) this.x = WORLD_WIDTH;
+            }
+
+            takeDamage(amount) {
+                this.hp -= amount;
+                this.state = 'HURT';
+                this.x -= this.facing * 10;
+
+                if (this.hp <= 0) {
+                    this.state = 'DEAD';
+                    game.score += 500;
+                    document.getElementById('score').innerText = game.score;
+                    
+                    // Kill Count logic
+                    killCount++;
+                    document.getElementById('kill-count').innerText = killCount;
+                    
+                    game.addParticle(this.x, this.getScreenY() - 40, '#fff', 'explosion');
+                }
+            }
+
+            draw(ctx) {
+                if (this.state === 'DEAD') {
+                    ctx.globalAlpha = 0.5;
+                    ctx.save();
+                    ctx.translate(this.x, this.getScreenY());
+                    ctx.rotate(Math.PI/2);
+                    ctx.drawImage(enemyImg, -20, -70, 40, 70);
+                    ctx.restore();
+                    ctx.globalAlpha = 1.0;
+                    return;
+                }
+
+                const screenY = this.getScreenY();
+                
+                if (game.player.targetEnemy === this) {
+                    ctx.strokeStyle = '#f00';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.ellipse(this.x, this.z, 25, 10, 0, 0, Math.PI*2);
+                    ctx.stroke();
+                }
+
+                // Nome do PDF
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 10px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(this.name, this.x, screenY - 85);
+
+                // Barra HP
+                ctx.fillStyle = '#333';
+                ctx.fillRect(this.x - 20, screenY - 80, 40, 4);
+                ctx.fillStyle = '#f44336';
+                ctx.fillRect(this.x - 20, screenY - 80, 40 * (this.hp/100), 4);
+
+                ctx.save();
+                ctx.translate(this.x, screenY);
+                ctx.scale(this.facing, 1);
+                
+                if (this.state === 'HURT') {
+                    ctx.globalCompositeOperation = 'source-atop';
+                    ctx.fillStyle = 'red'; 
+                }
+                
+                if (this.state === 'ATTACK') {
+                    ctx.drawImage(enemyImg, -15, -70, 40, 70);
+                    ctx.fillStyle = '#212121';
+                    ctx.fillRect(15, -45, 15, 6); // Soco inimigo
+                } else {
+                    const bob = this.state === 'WALK' ? Math.sin(Date.now() / 80) * 3 : 0;
+                    ctx.drawImage(enemyImg, -20, -70 + bob, 40, 70);
+                }
+
+                ctx.restore();
+            }
+        }
+
+        class Particle {
+            constructor(x, y, color, type) {
+                this.x = x;
+                this.y = y;
+                this.color = color;
+                this.type = type;
+                this.life = 30;
+                this.vx = (Math.random() - 0.5) * 10;
+                this.vy = (Math.random() - 0.5) * 10;
+                this.size = Math.random() * 6 + 2;
+            }
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life--;
+                this.size *= 0.9;
+            }
+            draw(ctx) {
+                ctx.fillStyle = this.color;
+                if (this.type === 'hit') {
+                    // Star shape simple
+                    ctx.fillRect(this.x, this.y, this.size, this.size);
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.size, 0, Math.PI*2);
+                    ctx.fill();
+                }
+            }
+        }
+
+        class Game {
+            constructor() {
+                this.player = new Player();
+                this.enemies = [];
+                this.particles = [];
+                this.score = 0;
+                this.screenshake = 0;
+                this.bgCity = [];
+                
+                // Gerar Cidade Larga (2500px)
+                for(let x=0; x<WORLD_WIDTH; x+=60) {
+                     this.bgCity.push({
+                         x: x,
+                         w: 50 + Math.random()*30,
+                         h: 100 + Math.random()*200,
+                         windows: Math.random() > 0.5
+                     });
+                }
+            }
+
+            spawnEnemy(name) {
+                // Spawn aleatório dentro do mundo, mas longe do player para não spawnar em cima
+                let spawnX = Math.random() * WORLD_WIDTH;
+                // Garante que não spawna na cara do player na hora do upload
+                if (Math.abs(spawnX - this.player.x) < 300) spawnX += 400;
+                
+                let spawnZ = GROUND_Y_MIN + Math.random() * (GROUND_Y_MAX - GROUND_Y_MIN);
+                this.enemies.push(new Enemy(spawnX, spawnZ, name));
+            }
+
+            addParticle(x, y, color, type) {
+                for(let i=0; i<6; i++) {
+                    this.particles.push(new Particle(x, y, color, type));
+                }
+            }
+
+            handleInput(screenX, screenY) {
+                // Converter Click da Tela -> Coordenada do Mundo
+                // WorldX = ScreenX + CameraX
+                const worldX = screenX + cameraX;
+                const worldZ = screenY; // Y da tela é o Z do chão
+
+                // 1. Checar clique em inimigo (Z-order inverso)
+                const sortedEnemies = [...this.enemies].sort((a, b) => b.z - a.z);
+                
+                let clickedEnemy = null;
+                for (let enemy of sortedEnemies) {
+                    if (enemy.state !== 'DEAD' && enemy.containsPoint(worldX, worldZ)) {
+                        clickedEnemy = enemy;
+                        break;
+                    }
+                }
+
+                if (clickedEnemy) {
+                    this.player.targetEnemy = clickedEnemy;
+                    this.player.targetX = null;
+                    this.player.targetZ = null;
+                    this.addParticle(clickedEnemy.x, clickedEnemy.getScreenY() - 40, '#f00', 'ui');
+                } else {
+                    // 2. Chão
+                    let targetZ = worldZ;
+                    if (targetZ < GROUND_Y_MIN) targetZ = GROUND_Y_MIN;
+                    if (targetZ > GROUND_Y_MAX) targetZ = GROUND_Y_MAX;
+                    
+                    this.player.targetX = worldX;
+                    this.player.targetZ = targetZ;
+                    this.player.targetEnemy = null;
+                    this.addParticle(worldX, targetZ, '#0f0', 'ui');
+                }
+            }
+
+            update() {
+                if (this.screenshake > 0) this.screenshake--;
+
+                this.player.update();
+                
+                // Camera Logic: Seguir o player, mas sem sair do mundo
+                let targetCamX = this.player.x - canvas.width / 2;
+                if (targetCamX < 0) targetCamX = 0;
+                if (targetCamX > WORLD_WIDTH - canvas.width) targetCamX = WORLD_WIDTH - canvas.width;
+                
+                // Suavização da câmera
+                cameraX += (targetCamX - cameraX) * 0.1;
+
+                // Sort Z para desenho
+                this.enemies.sort((a, b) => a.z - b.z);
+                
+                this.enemies.forEach(e => e.update());
+                this.enemies = this.enemies.filter(e => !(e.state === 'DEAD' && Math.random() < 0.005));
+
+                this.particles.forEach(p => p.update());
+                this.particles = this.particles.filter(p => p.life > 0);
+            }
+
+            draw() {
+                // Limpa
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                ctx.save();
+                
+                // Screenshake afeta tudo
+                if (this.screenshake > 0) {
+                    const dx = (Math.random() - 0.5) * this.screenshake;
+                    const dy = (Math.random() - 0.5) * this.screenshake;
+                    ctx.translate(dx, dy);
+                }
+
+                // --- CAMADA ESTÁTICA (Céu Parallax leve) ---
+                let skyGrad = ctx.createLinearGradient(0, 0, 0, GROUND_Y_MIN);
+                skyGrad.addColorStop(0, "#020024");
+                skyGrad.addColorStop(1, "#4527a0");
+                ctx.fillStyle = skyGrad;
+                ctx.fillRect(0, 0, canvas.width, GROUND_Y_MIN);
+                
+                // Lua (Segue a camera devagar -> Parallax)
+                ctx.fillStyle = "#ffeb3b";
+                ctx.shadowColor = "#ffeb3b";
+                ctx.shadowBlur = 20;
+                ctx.beginPath();
+                ctx.arc(700 - (cameraX * 0.05), 80, 40, 0, Math.PI*2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+
+                // --- CAMADA DO MUNDO (Aplica Câmera) ---
+                ctx.translate(-cameraX, 0);
+
+                // Prédios (Background)
+                this.bgCity.forEach(b => {
+                    // Check de visibilidade simples
+                    if (b.x + b.w > cameraX && b.x < cameraX + canvas.width) {
+                        ctx.fillStyle = "#1a1a2e";
+                        ctx.fillRect(b.x, GROUND_Y_MIN - b.h, b.w, b.h);
+                        if (b.windows) {
+                            ctx.fillStyle = "#fbc02d";
+                            ctx.fillRect(b.x + 10, GROUND_Y_MIN - b.h + 20, 5, 5);
+                            ctx.fillRect(b.x + 20, GROUND_Y_MIN - b.h + 50, 5, 5);
+                        }
+                    }
+                });
+
+                // Rua
+                let streetGrad = ctx.createLinearGradient(0, GROUND_Y_MIN, 0, canvas.height);
+                streetGrad.addColorStop(0, "#212121");
+                streetGrad.addColorStop(1, "#000");
+                ctx.fillStyle = streetGrad;
+                ctx.fillRect(cameraX, GROUND_Y_MIN, canvas.width, canvas.height); // Desenha onde a camera ta
+
+                // Linhas da Rua (Fixo no mundo)
+                ctx.strokeStyle = "#444";
+                ctx.setLineDash([40, 40]);
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(0, (GROUND_Y_MIN + GROUND_Y_MAX)/2);
+                ctx.lineTo(WORLD_WIDTH, (GROUND_Y_MIN + GROUND_Y_MAX)/2);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                // Postes (Fixo no mundo)
+                for(let lx=100; lx<WORLD_WIDTH; lx+=300) {
+                    if (lx > cameraX - 100 && lx < cameraX + canvas.width + 100) {
+                        ctx.fillStyle = "#111";
+                        ctx.fillRect(lx, GROUND_Y_MIN - 150, 6, 150);
+                        // Luz
+                        ctx.fillStyle = "rgba(255, 235, 59, 0.1)";
+                        ctx.beginPath();
+                        ctx.arc(lx+3, GROUND_Y_MIN - 150, 70, 0, Math.PI*2);
+                        ctx.fill();
+                        ctx.fillStyle = "#ffeb3b";
+                        ctx.fillRect(lx-2, GROUND_Y_MIN - 150, 10, 5);
+                    }
+                }
+
+                // ENTIDADES
+                const allEntities = [...this.enemies, this.player];
+                allEntities.sort((a, b) => a.z - b.z);
+
+                allEntities.forEach(e => e.draw(ctx));
+
+                // Particulas
+                this.particles.forEach(p => p.draw(ctx));
+
+                ctx.restore();
+            }
+        }
+
+        const game = new Game();
+
+        // --- INPUT ---
+        function getScale() {
+            const rect = canvas.getBoundingClientRect();
+            return {
+                x: canvas.width / rect.width,
+                y: canvas.height / rect.height,
+                rect: rect
+            };
+        }
+
+        canvas.addEventListener('mousedown', e => {
+            const s = getScale();
+            const x = (e.clientX - s.rect.left) * s.x;
+            const y = (e.clientY - s.rect.top) * s.y;
+            game.handleInput(x, y);
+        });
+        
+        canvas.addEventListener('touchstart', e => {
+            e.preventDefault();
+            const s = getScale();
+            const touch = e.touches[0];
+            const x = (touch.clientX - s.rect.left) * s.x;
+            const y = (touch.clientY - s.rect.top) * s.y;
+            game.handleInput(x, y);
+        });
+
+        // --- SISTEMA ---
+        function resetKills() {
+            killCount = 0;
+            document.getElementById('kill-count').innerText = killCount;
+        }
+
+        document.getElementById('pdf-upload').addEventListener('change', (e) => {
+            const files = e.target.files;
+            if (files.length > 0) {
+                for (let i = 0; i < files.length; i++) {
+                    game.spawnEnemy(files[i].name);
+                }
+                // Feedback visual que adicionou
+                game.screenshake = 5;
+            }
+        });
+
+        window.saveGame = function() {
+            const gameState = {
+                score: game.score,
+                kills: killCount,
+                player: { x: game.player.x, z: game.player.z },
+                enemies: game.enemies.map(e => ({
+                    name: e.name, x: e.x, z: e.z, hp: e.hp
+                }))
+            };
+            const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(gameState));
+            const a = document.createElement('a');
+            a.href = dataStr; a.download = "streets_save.json";
+            document.body.appendChild(a); a.click(); a.remove();
+        };
+
+        document.getElementById('json-upload').addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                try {
+                    const state = JSON.parse(event.target.result);
+                    game.score = state.score;
+                    document.getElementById('score').innerText = game.score;
+                    
+                    killCount = state.kills || 0;
+                    document.getElementById('kill-count').innerText = killCount;
+
+                    game.player.x = state.player.x;
+                    game.player.z = state.player.z;
+                    game.enemies = [];
+                    state.enemies.forEach(e => {
+                        const enemy = new Enemy(e.x, e.z, e.name);
+                        enemy.hp = e.hp;
+                        game.enemies.push(enemy);
+                    });
+                } catch(err) { alert("Erro no save"); }
+            };
+            reader.readAsText(file);
+        });
+
+        // --- BRIDGE (postMessage do painel principal) ---
+        window.fightSpawnFighter = function(label) {
+            try {
+                game.spawnEnemy(String(label || 'Guia'));
+                game.screenshake = 5;
+            } catch (e) {}
+        };
+
+        window.fightReset = function() {
+            try {
+                killCount = 0;
+                document.getElementById('kill-count').innerText = killCount;
+                game.score = 0;
+                document.getElementById('score').innerText = game.score;
+                game.enemies = [];
+                game.particles = [];
+                game.player.x = 200;
+                game.player.z = 350;
+                cameraX = 0;
+                game.screenshake = 5;
+            } catch (e) {}
+        };
+
+        window.addEventListener('message', (event) => {
+            const d = event && event.data ? event.data : null;
+            if (!d || typeof d !== 'object') return;
+            if (d.type === 'spawn') {
+                window.fightSpawnFighter(d.label);
+            } else if (d.type === 'reset') {
+                window.fightReset();
+            }
+        });
+
+        function gameLoop() {
+            game.update();
+            game.draw();
+            requestAnimationFrame(gameLoop);
+        }
+        gameLoop();
+
+    </script>
+</body>
+</html>
